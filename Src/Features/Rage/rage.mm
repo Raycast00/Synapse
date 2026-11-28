@@ -310,44 +310,6 @@ static void applyAirStrafe()
     Write<float>(core + off::sgm_Velocity + 8, vel.z); // Y (+0x20) не трогаем
 }
 
-static void applyAutoWin()
-{
-    uintptr_t gc = gameController();
-    if (!ok(gc)) return;
-
-    int32_t state = Read<int32_t>(gc + 0xC0); // GameController._matchState
-    static uintptr_t lastGc = 0;
-    static int32_t lastState = -1;
-    if (gc != lastGc) { lastGc = gc; lastState = state; } // новый матч/контроллер — без ложного триггера
-
-    bool enteredActive = (state == 4 /*ActiveRoundState*/) && (lastState != 4);
-    lastState = state;
-
-    if (!rage::auto_win || !enteredActive) return;
-
-    uintptr_t pc = localPlayerController();
-    if (!ok(pc)) return;
-    uintptr_t pl = Read<uintptr_t>(pc + 0x90); // PlayerController._player
-    if (!ok(pl)) return;
-
-    static void* kPlayer  = IL2CPP::Class("Photon.Realtime", "Player", "PhotonRealtime");
-    static void* mGetTeam = IL2CPP::Method(kPlayer, "get_Team", 0);
-    if (!mGetTeam) return;
-
-    void* teamStr = IL2CPP::Invoke(mGetTeam, (void*)pl, nullptr);
-    if (!ok((uintptr_t)teamStr)) return;
-
-    static void* kGC         = IL2CPP::Class("ScarletWork.Game", "GameController", "Assembly-CSharp");
-    static void* mAddScore   = IL2CPP::Method(kGC, "AddScore", 2);
-    static void* mCheckScore = IL2CPP::Method(kGC, "RoundCheckScore", 0);
-    if (!mAddScore) return;
-
-    int32_t winType = 0; // WinType.MostPlayersKilled
-    void* args[2] = { teamStr, &winType };
-    IL2CPP::Invoke(mAddScore, (void*)gc, args);
-    if (mCheckScore) IL2CPP::Invoke(mCheckScore, (void*)gc, nullptr);
-}
-
 static void drawStatus(bool ilReady)
 {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
@@ -363,9 +325,8 @@ static void drawStatus(bool ilReady)
         uintptr_t gc   = gameController();
 
         std::snprintf(l1, sizeof l1,
-            "RAGE tog: ammo=%d rate=%d mbt=%d rec=%d spr=%d win=%d kill=%d | pc=%d arms=%d mv=%d wpn=%d cam=%d gc=%d",
+            "RAGE tog: ammo=%d rate=%d mbt=%d rec=%d spr=%d | pc=%d arms=%d mv=%d wpn=%d cam=%d gc=%d",
             rage::infinity_ammo, rage::rapid_fire, rage::MBT, rage::no_recoil, rage::no_spread,
-            rage::auto_win, rage::auto_kill,
             ok(pc), ok(arms), ok(mv), (int)g_weapons.size(), ok(fpsCamera()), ok(gc));
 
         std::snprintf(l2, sizeof l2, "RAGE val: mag=%d res=%d timeFired=%.2f freezing=%d grounded=%d",
@@ -382,8 +343,7 @@ static void drawStatus(bool ilReady)
             ok(arms) ? Read<float>(arms + off::arms_CamRecoilV) : -1.f,
             ok(arms) ? Read<float>(arms + off::arms_CamRecoilH) : -1.f);
 
-        std::snprintf(l4, sizeof l4, "RAGE kill: attempts=%d verified=%d | wpn0 recharge=%.3f",
-            g_lastKillAttempts, g_lastKillVerified,
+        std::snprintf(l4, sizeof l4, "RAGE wpn0 recharge=%.3f",
             !g_weapons.empty() ? Read<float>(g_weapons[0] + off::rechargeTime) : -1.f);
     }
     dl->AddText(ImVec2(11, 81), IM_COL32(0, 0, 0, 255), l1);
@@ -430,6 +390,5 @@ void rage::run()
     if (rage::rapid_fire) applyRapidFire();
     if (rage::MBT)           applyMBT();
     if (rage::no_fall_damage) applyNoFallDamage();
-    applyAutoWin();
     applyAirStrafe();
 }
