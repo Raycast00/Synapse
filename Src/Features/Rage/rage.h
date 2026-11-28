@@ -16,8 +16,4 @@ namespace rage
     inline bool MBT = false;
     inline bool no_fall_damage = false;
     inline bool air_strafe = false;
-
-    // Game
-    inline bool auto_kill = false;
-    inline bool auto_win = false;
 }

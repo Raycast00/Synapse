@@ -11,6 +11,9 @@
 #include "Features/Miscellaneous/miscellaneous.h"
 #include "Settings/settings.h"
 
+// Weather visuals
+#include "Features/Visuals/Weather/Rain/rain.h"
+
 #include "Memory/KittyInclude.hpp"
 
 #include "Render/GlassBackdrop.h"
@@ -18,6 +21,13 @@
 #include "Render/GlassStyle.h"
 #include "Render/GlassWidgets.h"
 #include "Render/GlassPopup.h"     // NEW: попап в отдельном слое
+
+// Icons
+#include "Render/Icons/GlassIcons.h"
+#include "Render/Icons/GlassIconCodes.h"
+#include "Fonts/FontAwesome/MenuIconCodes.h"
+#include "Fonts/FontAwesome/MenuIcons.h"
+#include "Fonts/FontAwesome/ESPIcons.h"
 
 // Fonts
 #include "Fonts/NotoSans/Regular.h"
@@ -156,6 +166,8 @@ static PopupLayerView *g_popupLayer;
     font_cfg.FontDataOwnedByAtlas = false;
     ImGui::GetIO().Fonts->AddFontFromMemoryTTF(Regular, sizeof(Regular), 16.f, &font_cfg);
 
+    Glass::Icons::Init(MenuIcons, MenuIconsLen, 16.f, ESPIcons, ESPIconsLen, 16.f);   // ДОБАВИТЬ
+
     ImGui_ImplMetal_Init(dev);
     return self;
 }
@@ -257,7 +269,7 @@ static PopupLayerView *g_popupLayer;
                     if (Glass::BeginPopupSection())
                     {
                         Glass::PopupSlider("Exponent", &s_demo_slider, 0.f, 100.f, "%.0f%%");
-                        Glass::PopupToggle("Fill", &s_demo_fill);
+                        Glass::PopupToggle("Fill", &s_demo_fill, ICON_MENU_PAINT_BRUSH);
                         Glass::PopupToggle("Glow", &s_demo_glow);
                         Glass::EndPopupSection();
                     }
@@ -326,6 +338,20 @@ static PopupLayerView *g_popupLayer;
                 ImGui::ColorEdit4("## Trajectory Color", visuals::grenade_trajectory_color, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel);
 
                 Glass::Toggle("Grenade Area", &visuals::grenade_area);
+
+                // WEATHER
+                ImGui::SeparatorText("Weather");
+
+                Glass::Toggle("Rain", &rain::rain, true);
+                if (Glass::BeginTogglePopup())
+                {
+                    if (Glass::BeginPopupSection())
+                    {
+                        Glass::PopupSlider("Speed", &rain::rain_additional::speed, 0.f, 5.f, "%.0f%%");
+                        Glass::EndPopupSection();
+                    }
+                    Glass::EndTogglePopup();
+                }
             }
 
             if (ImGui::BeginTabItem("Aim"))
@@ -413,10 +439,6 @@ static PopupLayerView *g_popupLayer;
                 Glass::Toggle("Rapid Fire", &rage::rapid_fire);
                 Glass::Toggle("No Recoil", &rage::no_recoil);
                 Glass::Toggle("No Spread", &rage::no_spread);
-
-                ImGui::SeparatorText("Weapon");
-
-                Glass::Toggle("Auto Kill", &rage::auto_kill);
 
                 ImGui::EndTabItem();
             }

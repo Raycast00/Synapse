@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "Icons/GlassIcons.h"
+
 namespace Glass {
 
 // Размеры в единицах размера шрифта, чтобы попап масштабировался вместе с меню.
@@ -372,9 +374,10 @@ inline bool BeginPopupSection()
     return true;
 }
 
-// Строка в секции: название слева, переключатель справа. Нажатие работает по всей строке.
-// Линии между строками ставятся вручную через Glass::PopupSeparator().
-inline bool PopupToggle(const char* label, bool* v)
+// Строка в секции: опциональная иконка + название слева, переключатель справа.
+// icon = nullptr (по умолчанию) — ведёт себя как раньше, без иконки и без сдвига текста.
+inline bool PopupToggle(const char* label, bool* v, const char* icon = nullptr,
+                        Glass::Icons::Font icon_font = Glass::Icons::Font::Menu)
 {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     if (window->SkipItems) return false;
@@ -386,6 +389,7 @@ inline bool PopupToggle(const char* label, bool* v)
     const float sw_h    = C.switch_h * u;
     const float sw_w    = sw_h * 1.9f;
     const float px      = C.section_pad_x * u;
+    const float icon_zone = icon ? (1.2f * u) : 0.f;
 
     const ImGuiID id = window->GetID(label);
     const ImVec2 pos = window->DC.CursorPos;
@@ -395,14 +399,19 @@ inline bool PopupToggle(const char* label, bool* v)
     bool pressed = false;
     if (ImGui::ItemAdd(bb, id)) {
         bool hovered = false, held = false;
-        if (!detail::Dropdown().blocking) {          // пока открыт список dropdown, строки не реагируют
+        if (!detail::Dropdown().blocking) {
             pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
             if (pressed) *v = !*v;
         }
 
         ImDrawList* dl = window->DrawList;
+        if (icon) {
+            const float isz = u * 0.95f;
+            Glass::Icons::Draw(dl, ImVec2(bb.Min.x + px, bb.Min.y + (row_h - isz) * 0.5f),
+                               isz, icon, ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.85f)), icon_font);
+        }
         const char* end = ImGui::FindRenderedTextEnd(label);
-        dl->AddText(ImVec2(bb.Min.x + px, bb.Min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f),
+        dl->AddText(ImVec2(bb.Min.x + px + icon_zone, bb.Min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f),
                     ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.92f)), label, end);
 
         const ImRect sw(ImVec2(bb.Max.x - px - sw_w, bb.Min.y + (row_h - sw_h) * 0.5f),
@@ -431,11 +440,8 @@ inline void PopupSeparator()
                               ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.14f)), 1.f);
 }
 
-// Строка с выпадающим списком: название слева, кнопка справа.
-// selected[i] = выбран ли пункт i. multi = true: можно выбрать несколько (тап по выбранному снимает выбор),
-// multi = false: выбор одного. Возвращает true в кадре, когда выбор изменился.
-// label должен быть уникальным среди строк попапа (при совпадении текста добавляй "##что-то").
-inline bool PopupDropdown(const char* label, bool* selected, const char* const* items, int count, bool multi = true)
+inline bool PopupDropdown(const char* label, bool* selected, const char* const* items, int count, bool multi = true,
+                          const char* icon = nullptr, Glass::Icons::Font icon_font = Glass::Icons::Font::Menu)
 {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     if (window->SkipItems || !selected || !items || count <= 0) return false;
@@ -447,6 +453,7 @@ inline bool PopupDropdown(const char* label, bool* selected, const char* const* 
     const float inner_w = (C.width - 2.f * C.pad) * u;
     const float row_h   = C.row_h * u;
     const float px      = C.section_pad_x * u;
+    const float icon_zone = icon ? (1.2f * u) : 0.f;
     const ImGuiID id    = window->GetID(label);
 
     const ImVec2 pos = window->DC.CursorPos;
@@ -459,13 +466,16 @@ inline bool PopupDropdown(const char* label, bool* selected, const char* const* 
 
     ImDrawList* dl = window->DrawList;
 
-    // название слева
+    if (icon) {
+        const float isz = u * 0.95f;
+        Glass::Icons::Draw(dl, ImVec2(row.Min.x + px, row.Min.y + (row_h - isz) * 0.5f),
+                           isz, icon, ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.85f)), icon_font);
+    }
     const char* lend = ImGui::FindRenderedTextEnd(label);
     if (lend > label)
-        dl->AddText(ImVec2(row.Min.x + px, row.Min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f),
+        dl->AddText(ImVec2(row.Min.x + px + icon_zone, row.Min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f),
                     ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.92f)), label, lend);
 
-    // когда открыт список, кнопка плавно гаснет под ним
     const float box_a = 1.f - ((D.id == id) ? detail::Eased(D.alpha) : 0.f);
 
     bool changed = false;
@@ -482,7 +492,6 @@ inline bool PopupDropdown(const char* label, bool* selected, const char* const* 
                           ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, (held ? 0.12f : hovered ? 0.09f : 0.06f) * box_a)), rr);
         dl->AddRect(box.Min, box.Max, ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.28f * box_a)), rr, 0, 1.f);
 
-        // текст: «Select», одно имя или имена через запятую
         std::string txt;
         for (int i = 0; i < count; ++i)
             if (selected[i]) { if (!txt.empty()) txt += ", "; txt += items[i]; }
@@ -498,7 +507,6 @@ inline bool PopupDropdown(const char* label, bool* selected, const char* const* 
         dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(tx0, ty),
                     ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, (none ? 0.85f : 0.95f) * box_a)), txt.c_str());
         if (tw > tx1 - tx0) {
-            // длинный текст растворяется к концу: альфа вершин убывает до нуля у границы
             const float fade_len = ImMax(1.f, ImMin(C.dd_fade_len * u, tx1 - tx0));
             for (int i = v0; i < dl->VtxBuffer.Size; ++i) {
                 ImDrawVert& vtx = dl->VtxBuffer[i];
@@ -509,7 +517,6 @@ inline bool PopupDropdown(const char* label, bool* selected, const char* const* 
             }
         }
 
-        // стрелка вниз
         const float ax = box.Max.x - C.dd_arrow_zone * u * 0.5f, ay = box.GetCenter().y;
         const float aw = 0.34f * u, ah = 0.18f * u;
         const ImVec2 pts[3] = { ImVec2(ax - aw, ay - ah), ImVec2(ax, ay + ah), ImVec2(ax + aw, ay - ah) };
@@ -518,7 +525,6 @@ inline bool PopupDropdown(const char* label, bool* selected, const char* const* 
     }
 
     if (D.id == id && (D.open || D.alpha > 0.f)) {
-        // кнопка с учётом анимации попапа, чтобы список и попап закрывались согласованно
         const ImRect box_t(detail::PopupXform(box.Min), detail::PopupXform(box.Max));
         if (detail::DropdownList(id, box_t, selected, items, count, multi)) changed = true;
     }
@@ -526,7 +532,8 @@ inline bool PopupDropdown(const char* label, bool* selected, const char* const* 
     return changed;
 }
 
-inline bool PopupSlider(const char* label, float* v, float v_min, float v_max, const char* format = "%.0f")
+inline bool PopupSlider(const char* label, float* v, float v_min, float v_max, const char* format = "%.0f",
+                        const char* icon = nullptr, Glass::Icons::Font icon_font = Glass::Icons::Font::Menu)
 {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     if (window->SkipItems || !v || !(v_max > v_min)) return false;
@@ -539,6 +546,7 @@ inline bool PopupSlider(const char* label, float* v, float v_min, float v_max, c
     const float inner_w = (C.width - 2.f * C.pad) * u;
     const float row_h   = C.row_h * u;
     const float px      = C.section_pad_x * u;
+    const float icon_zone = icon ? (1.2f * u) : 0.f;
     const ImGuiID id    = window->GetID(label);
 
     const ImVec2 pos = window->DC.CursorPos;
@@ -548,20 +556,40 @@ inline bool PopupSlider(const char* label, float* v, float v_min, float v_max, c
     const float tw = C.slider_w * u, th = C.slider_h * u;
     const ImRect track(ImVec2(row.Max.x - px - tw, row.Min.y + (row_h - th) * 0.5f),
                        ImVec2(row.Max.x - px,      row.Min.y + (row_h + th) * 0.5f));
-    const float pad_hit = 0.3f * u;       // область нажатия шире и выше самой тонкой дорожки
+    const float pad_hit = 0.3f * u;
     const ImRect hit(ImVec2(track.Min.x - pad_hit, row.Min.y), ImVec2(track.Max.x + pad_hit, row.Max.y));
 
     ImDrawList* dl = window->DrawList;
 
-    const char* lend = ImGui::FindRenderedTextEnd(label);
-    if (lend > label)
-        dl->AddText(ImVec2(row.Min.x + px, row.Min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f),
-                    ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.92f)), label, lend);
+    if (icon) {
+        const float isz = u * 0.95f;
+        Glass::Icons::Draw(dl, ImVec2(row.Min.x + px, row.Min.y + (row_h - isz) * 0.5f),
+                           isz, icon, ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.85f)), icon_font);
+    }
+        const char* lend = ImGui::FindRenderedTextEnd(label);
+    if (lend > label) {
+        const float lx0 = row.Min.x + px + icon_zone;
+        const float lx1 = track.Min.x - 0.4f * u;         // где начинается дорожка, с небольшим зазором
+        const float ly  = row.Min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f;
+        const int   lv0 = dl->VtxBuffer.Size;
+        dl->AddText(ImVec2(lx0, ly), ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.92f)), label, lend);
+        const float lw = ImGui::CalcTextSize(label, lend).x;
+        if (lw > lx1 - lx0) {
+            const float fade_len = ImMax(1.f, ImMin(C.dd_fade_len * u, lx1 - lx0));
+            for (int i = lv0; i < dl->VtxBuffer.Size; ++i) {
+                ImDrawVert& vtx = dl->VtxBuffer[i];
+                const float k = ImSaturate((lx1 - vtx.pos.x) / fade_len);
+                if (k >= 1.f) continue;
+                const ImU32 a = (vtx.col >> IM_COL32_A_SHIFT) & 0xFF;
+                vtx.col = (vtx.col & ~IM_COL32_A_MASK) | ((ImU32)((float)a * k) << IM_COL32_A_SHIFT);
+            }
+        }
+    }
 
     bool changed = false;
     if (ImGui::ItemAdd(hit, id)) {
         bool hovered = false, held = false;
-        if (!detail::Dropdown().blocking) {          // пока открыт список dropdown, слайдер не реагирует
+        if (!detail::Dropdown().blocking) {
             ImGui::ButtonBehavior(hit, id, &hovered, &held);
             if (held) {
                 P.interacting_frame = frame;
@@ -572,7 +600,6 @@ inline bool PopupSlider(const char* label, float* v, float v_min, float v_max, c
             }
         }
 
-        // плавное движение заливки и появление окошка
         const float target = ImSaturate((*v - v_min) / (v_max - v_min));
         detail::SliderAnim& A = detail::SliderState(id, target);
         A.disp += (target - A.disp) * ImMin(io.DeltaTime * C.slider_speed, 1.f);
@@ -580,12 +607,10 @@ inline bool PopupSlider(const char* label, float* v, float v_min, float v_max, c
         A.bubble += ((held ? 1.f : 0.f) - A.bubble) * ImMin(io.DeltaTime * C.bubble_speed, 1.f);
         if (!held && A.bubble < 0.003f) A.bubble = 0.f;
 
-        // дорожка и заливка
         dl->AddRectFilled(track.Min, track.Max, ImGui::GetColorU32(C.slider_track), th * 0.5f);
         const float fill_x = track.Min.x + A.disp * track.GetWidth();
         detail::FillPillUpTo(dl, track, fill_x, ImGui::GetColorU32(C.slider_fill));
 
-        // окошко со значением: над краем заливки, проявляется и «выпрыгивает»
         if (A.bubble > 0.001f) {
             const float bt = detail::Eased(A.bubble);
             const float bs = C.bubble_open_scale + (1.f - C.bubble_open_scale) * bt;
@@ -598,11 +623,11 @@ inline bool PopupSlider(const char* label, float* v, float v_min, float v_max, c
             const float gap = C.bubble_gap * u;
             const float cx = ImClamp(fill_x, row.Min.x + bw * 0.5f, row.Max.x - bw * 0.5f);
             const float top = C.bubble_above ? track.Min.y - gap - bh : track.Max.y + gap;
-            const ImVec2 pivot(cx, C.bubble_above ? top + bh : top);     // растёт от края, ближайшего к дорожке
+            const ImVec2 pivot(cx, C.bubble_above ? top + bh : top);
             auto S = [&](float x, float y) { return ImVec2(pivot.x + (x - pivot.x) * bs, pivot.y + (y - pivot.y) * bs); };
 
-            dl->ChannelsSetCurrent(3);              // поверх всего содержимого попапа
-            dl->PushClipRectFullScreen();           // окошко может выходить за край попапа
+            dl->ChannelsSetCurrent(3);
+            dl->PushClipRectFullScreen();
             const float rr = C.bubble_round * u * bs;
             const ImVec4 bf = C.bubble_fill;
             dl->AddRectFilled(S(cx - bw * 0.5f, top), S(cx + bw * 0.5f, top + bh),

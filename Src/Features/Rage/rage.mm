@@ -348,52 +348,6 @@ static void applyAutoWin()
     if (mCheckScore) IL2CPP::Invoke(mCheckScore, (void*)gc, nullptr);
 }
 
-// Suicide() — реальный метод игры (dump.cs, PlayerController), ноль аргументов. Вызываем на
-// ЧУЖОМ инстансе — если внутри есть проверка владельца/IsLocal, вызов может отрисоваться только
-// локально и откатиться сервером; verified ниже — грубая проверка по факту упавшего Health, не гарантия.
-static int g_lastKillAttempts = 0;
-static int g_lastKillVerified = 0;
-
-static void applyAutoKill()
-{
-    uintptr_t gc = gameController();
-    if (!ok(gc)) return;
-
-    int32_t state = Read<int32_t>(gc + 0xC0); // GameController._matchState
-    static uintptr_t lastGc = 0;
-    static int32_t lastState = -1;
-    if (gc != lastGc) { lastGc = gc; lastState = state; }
-
-    bool enteredActive = (state == 4 /*ActiveRoundState*/) && (lastState != 4);
-    lastState = state;
-
-    if (!rage::auto_kill || !enteredActive) return;
-
-    uintptr_t localPc = localPlayerController();
-
-    static void* kPC      = IL2CPP::Class("", "PlayerController", "Assembly-CSharp");
-    static void* mSuicide = IL2CPP::Method(kPC, "Suicide", 0);
-    static void* mHealth  = IL2CPP::Method(kPC, "get_Health", 0);
-    if (!mSuicide) return;
-
-    g_lastKillAttempts = 0;
-    g_lastKillVerified = 0;
-
-    for (uintptr_t pc : IL2CPP::FindObjectsOfType(kPC)) {
-        if (!ok(pc) || pc == localPc) continue;
-        if (Read<uint8_t>(pc + off::pc_IsDeath) != 0) continue; // уже мёртв — пропускаем
-
-        g_lastKillAttempts++;
-        IL2CPP::Invoke(mSuicide, (void*)pc, nullptr);
-
-        if (mHealth) {
-            void* r = IL2CPP::Invoke(mHealth, (void*)pc, nullptr);
-            int hp = ok((uintptr_t)r) ? *(int*)((uint8_t*)r + 0x10) : 1;
-            if (hp <= 0 || Read<uint8_t>(pc + off::pc_IsDeath) != 0) g_lastKillVerified++;
-        }
-    }
-}
-
 static void drawStatus(bool ilReady)
 {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
@@ -477,6 +431,5 @@ void rage::run()
     if (rage::MBT)           applyMBT();
     if (rage::no_fall_damage) applyNoFallDamage();
     applyAutoWin();
-    applyAutoKill();
     applyAirStrafe();
 }
