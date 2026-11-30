@@ -94,6 +94,8 @@ struct DropdownState {
     ImVec2  rect_max = ImVec2(0, 0);
     ImDrawList* draw_list = nullptr;
     int     draw_list_frame = -1;
+
+    float velocity = 0.f;
 };
 inline DropdownState& Dropdown() { static DropdownState s; return s; }
 
@@ -149,7 +151,6 @@ inline void FillPillUpTo(ImDrawList* dl, const ImRect& tr, float fill_x, ImU32 c
     dl->PathFillConvex(col);
 }
 
-// Список dropdown: отдельное окно без фона, все рисуется вручную и масштабируется вокруг pivot.
 inline bool DropdownList(ImGuiID id, const ImRect& box, bool* selected, const char* const* items, int count, bool multi)
 {
     DropdownState& D = Dropdown();
@@ -158,22 +159,20 @@ inline bool DropdownList(ImGuiID id, const ImRect& box, bool* selected, const ch
     ImGuiIO& io = ImGui::GetIO();
     const int frame = ImGui::GetFrameCount();
 
-    if (!P.open) D.open = false;       // попап закрывается, список вместе с ним
+    if (!P.open) D.open = false;
 
-    // тап мимо списка (по отпусканию) закрывает только список; кадр открытия пропускаем
     if (D.open && D.opened_frame != frame && D.rect_max.x > D.rect_min.x && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         const ImRect r(D.rect_min, D.rect_max);
         if (!r.Contains(io.MousePos)) D.open = false;
     }
-    D.alpha = ImClamp(D.alpha + (D.open ? 1.f : -1.f) * io.DeltaTime / C.list_anim, 0.f, 1.f);
-    if (!D.open && D.alpha <= 0.f) { D.id = 0; return false; }
+    SpringStep(D.alpha, D.velocity, D.open ? 1.f : 0.f, kGlassSpringResponse, kGlassSpringDamping, io.DeltaTime);
+    if (!D.open && SpringSettled(D.alpha, D.velocity, 0.f)) { D.id = 0; return false; }
     D.submitted_frame = frame;
 
     const float u = ImGui::GetFontSize();
-    const float t = Eased(D.alpha);
-    const float s = C.list_open_scale + (1.f - C.list_open_scale) * t;
+    const float alpha_visible = ImSaturate(D.alpha);
+    const float s = C.list_open_scale + (1.f - C.list_open_scale) * D.alpha;   // без клампа — лёгкий перелёт
 
-    // раскладка без масштаба
     const float pad_x  = C.list_pad_x * u;
     const float pad_y  = C.list_pad_y * u;
     const float item_h = C.list_item_h * u;
@@ -183,7 +182,6 @@ inline bool DropdownList(ImGuiID id, const ImRect& box, bool* selected, const ch
     const float W = ImMax(box.GetWidth() + 0.6f * u, pad_x * 2.f + max_tw + shift);
     const float H = pad_y * 2.f + item_h * (float)count;
 
-    // список накрывает кнопку: первая строка встаёт на уровень кнопки, правый край чуть правее кнопки
     ImVec2 p0(box.Max.x + 0.3f * u - W, box.GetCenter().y - pad_y - item_h * 0.5f);
     const float margin = 0.5f * u;
     p0.x = ImClamp(p0.x, margin, ImMax(margin, io.DisplaySize.x - margin - W));
@@ -198,7 +196,7 @@ inline bool DropdownList(ImGuiID id, const ImRect& box, bool* selected, const ch
 
     ImGui::SetNextWindowPos(q0, ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(q1.x - q0.x, q1.y - q0.y), ImGuiCond_Always);
-    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * t);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * alpha_visible);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.f, 0.f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.f);
@@ -208,15 +206,14 @@ inline bool DropdownList(ImGuiID id, const ImRect& box, bool* selected, const ch
                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse |
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoNav |
                              ImGuiWindowFlags_NoFocusOnAppearing;
-    if (!D.open) flags |= ImGuiWindowFlags_NoInputs;     // пока исчезает, тапы не принимаем
+    if (!D.open) flags |= ImGuiWindowFlags_NoInputs;
 
     ImGui::Begin("##glass_dropdown", nullptr, flags);
-    ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());   // над окном попапа
+    ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float rd = C.list_round * u * s;
 
-    // тень и фон списка
     dl->PushClipRectFullScreen();
     for (int i = 1; i <= 8; ++i) {
         const float k = 1.f - (float)i / 9.f;
@@ -224,10 +221,21 @@ inline bool DropdownList(ImGuiID id, const ImRect& box, bool* selected, const ch
                     ImGui::GetColorU32(ImVec4(0.f, 0.f, 0.f, 0.35f * k * k)), rd + (float)i, 0, 1.5f);
     }
     dl->AddRectFilled(q0, q1, ImGui::GetColorU32(C.list_tint), rd);
+
+    const float edge_h = ImMax(2.f, (q1.y - q0.y) * 0.06f);
+    dl->PushClipRect(ImVec2(q0.x, q1.y - edge_h), q1, true);
+    dl->AddRectFilled(q0, q1, ImGui::GetColorU32(ImVec4(0.f, 0.f, 0.f, 0.10f)), rd);
+    dl->PopClipRect();
+    const float hot = ImMax(1.f, (q1.y - q0.y) * 0.03f);
+    dl->PushClipRect(q0, ImVec2(q1.x, q0.y + hot), true);
+    dl->AddRectFilled(q0, q1, ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.10f)), rd);
+    dl->PopClipRect();
+
+    dl->AddRect(ImVec2(q0.x + 1.f, q0.y + 1.f), ImVec2(q1.x - 1.f, q1.y - 1.f),
+                ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.10f)), ImMax(0.f, rd - 1.f), 0, 1.f);
     dl->AddRect(q0, q1, ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.20f)), rd, 0, 1.f);
     dl->PopClipRect();
 
-    // пункты
     bool changed = false;
     ImFont* font = ImGui::GetFont();
     const float fsz = ImGui::GetFontSize() * s;
@@ -251,7 +259,7 @@ inline bool DropdownList(ImGuiID id, const ImRect& box, bool* selected, const ch
                               ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, held ? 0.10f : 0.06f)), 0.5f * u * s);
         }
 
-        const float sh = SwitchAnim(iid, selected[i]);          // 0..1: сдвиг текста и появление стрелки
+        const float sh = SwitchAnim(iid, selected[i]);
         const float cy = (r0.y + r1.y) * 0.5f;
         const ImVec2 tp = T(ImVec2(p0.x + pad_x + sh * shift, cy - ImGui::GetTextLineHeight() * 0.5f));
         dl->AddText(font, fsz, tp, ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.95f)), items[i]);
@@ -281,8 +289,6 @@ inline bool PopupCapturesInput()
     return P.open && P.alpha > 0.f;
 }
 
-// Вызывать сразу после Toggle(..., true), который открывает попап (и до следующего тумблера с точками).
-// Возвращает true, пока попап виден; тогда добавляй секции и обязательно вызови EndTogglePopup().
 inline bool BeginTogglePopup()
 {
     detail::PopupState& P = detail::Popup();
@@ -291,17 +297,17 @@ inline bool BeginTogglePopup()
     ImGuiIO& io = ImGui::GetIO();
 
     if (P.last_toggle_id == 0 || P.id != P.last_toggle_id) return false;   // не наш попап
-    if (!P.open && P.alpha <= 0.f) { P.id = 0; return false; }
+    const bool closed = !P.open && detail::SpringSettled(P.alpha, P.velocity, 0.f);
+    if (closed) { P.id = 0; return false; }
 
     const int frame = ImGui::GetFrameCount();
-    P.alpha = ImClamp(P.alpha + (P.open ? 1.f : -1.f) * io.DeltaTime / C.fade_time, 0.f, 1.f);
-    if (!P.open && P.alpha <= 0.f) { P.id = 0; return false; }
+    detail::SpringStep(P.alpha, P.velocity, P.open ? 1.f : 0.f,
+                       detail::kGlassSpringResponse, detail::kGlassSpringDamping, io.DeltaTime);
+    if (!P.open && detail::SpringSettled(P.alpha, P.velocity, 0.f)) { P.id = 0; return false; }
 
     // пока открыт список dropdown, остальные виджеты попапа тапы не принимают
     D.blocking = D.open;
 
-    // тап мимо попапа (по отпусканию) закрывает; кадр открытия пропускаем, иначе тот же тап закроет попап;
-    // пока открыт список dropdown, тап закрывает сначала его; пока тянут слайдер, попап не закрываем
     if (P.open && !D.open && P.size.x > 0.f && P.opened_frame != frame &&
         frame - P.interacting_frame > 1 && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         const ImRect r(P.pos, ImVec2(P.pos.x + P.size.x, P.pos.y + P.size.y));
@@ -313,7 +319,6 @@ inline bool BeginTogglePopup()
     const float pad = C.pad * u;
     const float W   = C.width * u;
 
-    // позиция: под точками, с поправкой на края экрана (по размеру с прошлого кадра)
     ImVec2 pos = P.anchor;
     if (P.size.y > 0.f) {
         const float margin = 0.5f * u;
@@ -326,14 +331,15 @@ inline bool BeginTogglePopup()
     }
     ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
 
-    // «выпрыгивание»: масштаб вокруг точки на границе попапа, ближайшей к кнопке с точками
-    const float ease = detail::Eased(P.alpha);
-    P.scale = C.popup_open_scale + (1.f - C.popup_open_scale) * ease;
+    // "materialize": масштаб идёт от пружины без клампа (даёт лёгкий перелёт за 100%,
+    // как у настоящего Liquid Glass), альфа — та же пружина, но зажатая в 0..1.
+    const float alpha_visible = ImSaturate(P.alpha);
+    P.scale = C.popup_open_scale + (1.f - C.popup_open_scale) * P.alpha;
     const bool flipped = (pos.y < P.anchor.y - 0.5f);
     P.pivot = ImVec2(ImClamp(P.dots_rect.GetCenter().x, pos.x, pos.x + W),
                      flipped ? pos.y + P.size.y : pos.y);
 
-    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ease);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha_visible);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.f);
@@ -343,14 +349,13 @@ inline bool BeginTogglePopup()
                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse |
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoNav |
                              ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing;
-    if (!P.open) flags |= ImGuiWindowFlags_NoInputs;      // во время исчезновения тапы не принимаем
+    if (!P.open) flags |= ImGuiWindowFlags_NoInputs;
 
     ImGui::Begin("##glass_popup", nullptr, flags);
-    ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());   // всегда над окном меню
+    ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
 
-    // 0 = фон попапа, 1 = фон секций, 2 = содержимое, 3 = надстройки (окошко значения слайдера)
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    P.vtx_begin = dl->VtxBuffer.Size;      // всё, что нарисуем дальше, потом масштабируется
+    P.vtx_begin = dl->VtxBuffer.Size;
     dl->ChannelsSplit(4);
     dl->ChannelsSetCurrent(2);
 
@@ -476,7 +481,7 @@ inline bool PopupDropdown(const char* label, bool* selected, const char* const* 
         dl->AddText(ImVec2(row.Min.x + px + icon_zone, row.Min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f),
                     ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.92f)), label, lend);
 
-    const float box_a = 1.f - ((D.id == id) ? detail::Eased(D.alpha) : 0.f);
+    const float box_a = 1.f - ((D.id == id) ? ImSaturate(D.alpha) : 0.f);
 
     bool changed = false;
     bool hovered = false, held = false;
@@ -654,7 +659,7 @@ inline void EndPopupSection()
     const float inner_w = (C.width - 2.f * C.pad) * u;
     const ImVec2 p0 = S.min;
     const ImVec2 p1 = ImVec2(p0.x + inner_w, ImGui::GetCursorScreenPos().y);
-    const float rd = C.section_round * u;
+    const float rd = ImMax(4.f, C.rounding * u - C.pad * u);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->ChannelsSetCurrent(1);
@@ -676,14 +681,13 @@ inline void EndTogglePopup()
         const float pad = C.pad * u;
         const ImVec2 p0 = window->Pos;
         const float  W  = C.width * u;
-        const float  H  = (ImGui::GetCursorScreenPos().y - p0.y) + pad;   // высота по факту содержимого
+        const float  H  = (ImGui::GetCursorScreenPos().y - p0.y) + pad;
         const ImVec2 p1 = ImVec2(p0.x + W, p0.y + H);
         const float  rd = C.rounding * u;
 
         dl->ChannelsSetCurrent(0);
         dl->PushClipRectFullScreen();
 
-        // тень вокруг: кольца за пределами попапа, внутри попапа ничего не затемняется
         for (int i = 1; i <= C.shadow_steps; ++i) {
             const float k = 1.f - (float)i / (float)(C.shadow_steps + 1);
             dl->AddRect(ImVec2(p0.x - i, p0.y - i), ImVec2(p1.x + i, p1.y + i),
@@ -691,24 +695,39 @@ inline void EndTogglePopup()
         }
         dl->AddRectFilled(p0, p1, ImGui::GetColorU32(C.tint), rd);
 
-        // блик сверху: слои с клипом дают плавный градиент, который повторяет скругление
+        // тёмная кромка снизу — "darkened edge" из спеков материала (глубина/толщина стекла)
+        const float edge_h = ImMax(3.f, H * 0.05f);
+        dl->PushClipRect(ImVec2(p0.x, p1.y - edge_h), p1, true);
+        dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImVec4(0.f, 0.f, 0.f, 0.10f)), rd);
+        dl->PopClipRect();
+
+        // блик сверху: широкая мягкая подложка + узкая яркая полоса у самого края
+        // ("brighter specular highlights" из описания материала в iOS 27)
         const float band = ImMax(4.f, H * 0.07f);
         for (int i = 0; i < 6; ++i) {
             dl->PushClipRect(p0, ImVec2(p1.x, p0.y + band * (float)(i + 1)), true);
             dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.012f)), rd);
             dl->PopClipRect();
         }
+        const float hot = ImMax(1.5f, H * 0.018f);
+        dl->PushClipRect(p0, ImVec2(p1.x, p0.y + hot), true);
+        dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.10f)), rd);
+        dl->PopClipRect();
+
+        // двойная обводка: яркая волосяная линия чуть внутри + основная граница снаружи —
+        // имитация преломляющей кромки стекла, а не плоская одна линия
+        dl->AddRect(ImVec2(p0.x + 1.f, p0.y + 1.f), ImVec2(p1.x - 1.f, p1.y - 1.f),
+                    ImGui::GetColorU32(ImVec4(1.f, 1.f, 1.f, 0.10f)), ImMax(0.f, rd - 1.f), 0, 1.f);
         dl->AddRect(p0, p1, ImGui::GetColorU32(C.border), rd, 0, 1.f);
         dl->PopClipRect();
 
-        P.pos  = p0;                       // прямоугольник без масштаба: по нему считаются тапы и позиция
+        P.pos  = p0;
         P.size = ImVec2(W, H);
         P.draw_list = dl;
         P.draw_list_frame = ImGui::GetFrameCount();
     }
 
-    // «выпрыгивание»: масштабируем все вершины попапа (фон, тень, текст, переключатели) вокруг pivot
-    if (P.scale < 0.9999f) {
+    if (ImFabs(P.scale - 1.f) > 0.0001f) {
         for (int i = P.vtx_begin; i < dl->VtxBuffer.Size; ++i) {
             ImDrawVert& v = dl->VtxBuffer[i];
             v.pos.x = P.pivot.x + (v.pos.x - P.pivot.x) * P.scale;
@@ -730,11 +749,11 @@ inline PopupVisual PopupEndFrame()
     const int frame = ImGui::GetFrameCount();
 
     if (P.submitted_frame != frame) {
-        // тумблер-владелец не нарисован (меню закрыли или сменили вкладку): закрываем сразу
-        P.open = false; P.alpha = 0.f; P.id = 0;
+        P.open = false; P.alpha = 0.f; P.velocity = 0.f; P.id = 0;
         detail::DropdownReset();
         return out;
     }
+
     if (D.submitted_frame != frame && (D.open || D.alpha > 0.f))
         detail::DropdownReset();
 
@@ -744,7 +763,7 @@ inline PopupVisual PopupEndFrame()
     out.pos        = ImVec2(P.pivot.x + (P.pos.x - P.pivot.x) * s, P.pivot.y + (P.pos.y - P.pivot.y) * s);
     out.size       = ImVec2(P.size.x * s, P.size.y * s);
     out.rounding   = C.rounding * ImGui::GetFontSize() * s;
-    out.alpha      = detail::Eased(P.alpha);
+    out.alpha = ImSaturate(P.alpha);
     out.draw_list  = P.draw_list;
     out.draw_list2 = (D.draw_list_frame == frame && D.alpha > 0.f) ? D.draw_list : nullptr;
     return out;

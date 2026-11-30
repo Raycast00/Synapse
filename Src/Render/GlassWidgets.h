@@ -25,6 +25,8 @@ struct PopupState {
     int     vtx_begin = 0;               // с какой вершины draw list попапа начинается его содержимое
 
     int     interacting_frame = -10;     // последний кадр, когда тянули слайдер (чтобы тап-отпускание вне попапа его не закрыл)
+
+    float velocity = 0.f;   // скорость пружины (для spring-анимации появления/закрытия попапа)
 };
 inline PopupState& Popup() { static PopupState s; return s; }
 
@@ -87,6 +89,29 @@ inline void RequestPopup(ImGuiID id, const char* label, const ImRect& dots_bb)
 }
 
 } // namespace detail
+
+// Демпфированная пружина — перевод SwiftUI spring(response:dampingFraction:) в физику.
+// response — период колебания в секундах, dampingFraction — степень демпфирования
+// (1.0 = без перелёта, <1.0 = лёгкий перелёт/отскок, как у настоящего Liquid Glass).
+inline void SpringStep(float& value, float& velocity, float target, float response, float dampingFraction, float dt)
+{
+    if (dt <= 0.f) { value = target; velocity = 0.f; return; }
+    const float omega = 2.f * IM_PI / ImMax(response, 0.001f);
+    const float accel  = -omega * omega * (value - target) - 2.f * dampingFraction * omega * velocity;
+    velocity += accel * dt;
+    value    += velocity * dt;
+}
+
+// Пружина, которой двигаются и попап, и дропдаун-список — одна и та же в обе стороны,
+// как у Apple (один spring на открытие и закрытие, не разные кривые туда-обратно).
+constexpr float kGlassSpringResponse = 0.4f;
+constexpr float kGlassSpringDamping  = 0.75f;
+
+// "Устоялась ли" пружина у цели — чтобы не закрывать попап посреди отскока.
+inline bool SpringSettled(float value, float velocity, float target)
+{
+    return ImFabs(value - target) < 0.002f && ImFabs(velocity) < 0.01f;
+}
 
 // Тумблер. show_dots = true добавляет кнопку из трёх точек, она открывает попап
 // (см. Glass::BeginTogglePopup в GlassPopup.h). Нажатие на текст тоже переключает.
