@@ -103,6 +103,7 @@ inline void DropdownReset()
 {
     DropdownState& D = Dropdown();
     D.open = false; D.alpha = 0.f; D.id = 0; D.blocking = false;
+    D.velocity = 0.f;
 }
 
 struct SliderAnim { float disp = 0.f; float bubble = 0.f; };   // отображаемая доля заливки и видимость окошка
@@ -659,6 +660,7 @@ inline void EndPopupSection()
     const float inner_w = (C.width - 2.f * C.pad) * u;
     const ImVec2 p0 = S.min;
     const ImVec2 p1 = ImVec2(p0.x + inner_w, ImGui::GetCursorScreenPos().y);
+    // concentric corners: радиус секции = радиус попапа минус его внутренний паддинг
     const float rd = ImMax(4.f, C.rounding * u - C.pad * u);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();

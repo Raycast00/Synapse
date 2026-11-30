@@ -88,8 +88,7 @@ inline void RequestPopup(ImGuiID id, const char* label, const ImRect& dots_bb)
     P.opened_frame = ImGui::GetFrameCount();
 }
 
-} // namespace detail
-
+// ── Пружина (SwiftUI spring(response:dampingFraction:)) ─────────────────────
 // Демпфированная пружина — перевод SwiftUI spring(response:dampingFraction:) в физику.
 // response — период колебания в секундах, dampingFraction — степень демпфирования
 // (1.0 = без перелёта, <1.0 = лёгкий перелёт/отскок, как у настоящего Liquid Glass).
@@ -112,6 +111,8 @@ inline bool SpringSettled(float value, float velocity, float target)
 {
     return ImFabs(value - target) < 0.002f && ImFabs(velocity) < 0.01f;
 }
+
+} // namespace detail
 
 // Тумблер. show_dots = true добавляет кнопку из трёх точек, она открывает попап
 // (см. Glass::BeginTogglePopup в GlassPopup.h). Нажатие на текст тоже переключает.
