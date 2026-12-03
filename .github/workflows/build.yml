@@ -16,7 +16,7 @@ jobs:
         with:
           submodules: recursive
 
-      # Build Frida Gum 17.30.2 for iOS ARM64
+      # Build Frida Gum 17.30.2
       - name: Checkout Frida Gum
         run: |
           git clone \
@@ -35,27 +35,24 @@ jobs:
 
           make -j$(sysctl -n hw.ncpu)
 
-      # Locate the generated Gum devkit
-      - name: Configure Gum linker
+      # Verify generated static devkit
+      - name: Verify Gum Devkit
         run: |
-          GUM_PC_FILE=$(find frida-gum/build/gum/devkit \
-            -name 'frida-gum-1.0.pc' -print -quit)
+          GUM_DEVKIT="$GITHUB_WORKSPACE/frida-gum/build/gum/devkit"
 
-          if [ -z "$GUM_PC_FILE" ]; then
-            echo "Frida Gum pkg-config file not found!"
-            find frida-gum/build/gum/devkit -maxdepth 4 -type f
-            exit 1
-          fi
+          test -f "$GUM_DEVKIT/frida-gum.h"
+          test -f "$GUM_DEVKIT/libfrida-gum.a"
 
-          echo "PKG_CONFIG_PATH=$(dirname "$GUM_PC_FILE")" >> $GITHUB_ENV
+          echo "Frida Gum header found"
+          echo "Frida Gum static library found"
 
-          pkg-config --modversion frida-gum-1.0
-          pkg-config --cflags --libs --static frida-gum-1.0
+          file "$GUM_DEVKIT/libfrida-gum.a"
+          xcrun lipo -info "$GUM_DEVKIT/libfrida-gum.a"
 
-      # Compile Synapse with Frida Gum
+      # Compile Synapse
       - name: Compile dylib
         run: |
-          GUM_FLAGS="$(pkg-config --cflags --libs --static frida-gum-1.0)"
+          GUM_DEVKIT="$GITHUB_WORKSPACE/frida-gum/build/gum/devkit"
 
           xcrun -sdk iphoneos clang++ \
             -arch arm64 \
@@ -69,6 +66,7 @@ jobs:
             -I Src/ImGui \
             -I Src/ImGui/Backends \
             -I Src/Memory \
+            -I "$GUM_DEVKIT" \
             Src/main.mm \
             Src/Render/GlassBackdrop.mm \
             Src/Features/Visuals/visuals.mm \
@@ -92,7 +90,7 @@ jobs:
             Src/ImGui/imgui_widgets.cpp \
             Src/ImGui/Backends/imgui_impl_metal.mm \
             Src/Memory/Deps/Keystone/libs-ios/arm64/libkeystone.a \
-            $GUM_FLAGS \
+            "$GUM_DEVKIT/libfrida-gum.a" \
             -framework UIKit \
             -framework Foundation \
             -framework Metal \
@@ -101,7 +99,7 @@ jobs:
             -framework CoreGraphics \
             -o Synapse.dylib
 
-      - name: Verify
+      - name: Verify dylib
         run: |
           file Synapse.dylib
           lipo -info Synapse.dylib
