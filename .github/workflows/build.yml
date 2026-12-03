@@ -1,21 +1,74 @@
+
 name: build
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: macos-15
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout project
+        uses: actions/checkout@v4
         with:
           submodules: recursive
 
+      # Build Frida Gum 17.30.2 for iOS ARM64
+      - name: Checkout Frida Gum
+        run: |
+          git clone \
+            --branch 17.30.2 \
+            --depth 1 \
+            --recurse-submodules \
+            https://github.com/frida/frida-gum.git frida-gum
+
+      - name: Build Frida Gum
+        run: |
+          cd frida-gum
+
+          ./configure \
+            --host=ios-arm64 \
+            --with-devkits=gum
+
+          make -j$(sysctl -n hw.ncpu)
+
+      # Locate the generated Gum devkit
+      - name: Configure Gum linker
+        run: |
+          GUM_PC_FILE=$(find frida-gum/build/gum/devkit \
+            -name 'frida-gum-1.0.pc' -print -quit)
+
+          if [ -z "$GUM_PC_FILE" ]; then
+            echo "Frida Gum pkg-config file not found!"
+            find frida-gum/build/gum/devkit -maxdepth 4 -type f
+            exit 1
+          fi
+
+          echo "PKG_CONFIG_PATH=$(dirname "$GUM_PC_FILE")" >> $GITHUB_ENV
+
+          pkg-config --modversion frida-gum-1.0
+          pkg-config --cflags --libs --static frida-gum-1.0
+
+      # Compile Synapse with Frida Gum
       - name: Compile dylib
         run: |
-          xcrun -sdk iphoneos clang++ -arch arm64 -miphoneos-version-min=14.0 -std=c++20 -fno-char8_t -fobjc-arc -O2 \
+          GUM_FLAGS="$(pkg-config --cflags --libs --static frida-gum-1.0)"
+
+          xcrun -sdk iphoneos clang++ \
+            -arch arm64 \
+            -miphoneos-version-min=14.0 \
+            -std=c++20 \
+            -fno-char8_t \
+            -fobjc-arc \
+            -O2 \
             -dynamiclib \
-            -I Src -I Src/ImGui -I Src/ImGui/Backends -I Src/Memory \
+            -I Src \
+            -I Src/ImGui \
+            -I Src/ImGui/Backends \
+            -I Src/Memory \
             Src/main.mm \
             Src/Render/GlassBackdrop.mm \
             Src/Features/Visuals/visuals.mm \
@@ -39,11 +92,23 @@ jobs:
             Src/ImGui/imgui_widgets.cpp \
             Src/ImGui/Backends/imgui_impl_metal.mm \
             Src/Memory/Deps/Keystone/libs-ios/arm64/libkeystone.a \
-            -framework UIKit -framework Foundation -framework Metal -framework MetalKit -framework QuartzCore -framework CoreGraphics \
+            $GUM_FLAGS \
+            -framework UIKit \
+            -framework Foundation \
+            -framework Metal \
+            -framework MetalKit \
+            -framework QuartzCore \
+            -framework CoreGraphics \
             -o Synapse.dylib
+
       - name: Verify
-        run: file Synapse.dylib
-      - uses: actions/upload-artifact@v4
+        run: |
+          file Synapse.dylib
+          lipo -info Synapse.dylib
+          otool -L Synapse.dylib
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
         with:
           name: Synapse-build-${{ github.run_number }}
           path: Synapse.dylib
