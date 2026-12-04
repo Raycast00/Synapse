@@ -598,7 +598,7 @@ namespace
             if (!il::ValidPtr((uintptr_t)base)) return;
             void* addr = (void*)((uint8_t*)base + Cfg::Arms_Shoot_RVA);
             void* orig = nullptr;
-            GumReplaceReturn rr = gum_interceptor_replace(g_interceptor, addr, (void*)HookedShoot, nullptr, &orig);
+            GumReplaceReturn rr = gum_interceptor_replace(g_interceptor, addr, (void*)HookedShoot, &orig, nullptr);
             if (rr == GUM_REPLACE_OK && orig) {
                 g_origShoot = (ShootFn)orig;
                 g_hooked = true;
