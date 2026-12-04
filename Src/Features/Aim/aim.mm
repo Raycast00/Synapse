@@ -1,7 +1,7 @@
 #include "aim.h"
 #include "imgui.h"
 #include "il2cpp/il2cpp.h"
-
+#include "frida-gum.h"
 #include "extrapolation/extrapolation.h"
 
 #include <algorithm>
@@ -54,6 +54,8 @@ namespace
         constexpr uintptr_t Arms_CameraTransform = 0x178;
         // ArmsController._timeFired — подтверждено эмпирически (rage.mm): растёт только во время стрельбы.
         constexpr uintptr_t Arms_TimeFired       = 0x1BC;
+        // ArmsController.Shoot() — RVA из dump.cs, этот билд. Адрес хука = ModuleBase()+RVA.
+        constexpr uintptr_t Arms_Shoot_RVA       = 0x124ABF4;
 
         // PlayerNetwork — бэктрек/экстраполяция (dump.cs)
         constexpr uintptr_t Net_NetworkPosition      = 0xD4;  // networkPosition — текущая интерполированная позиция
@@ -75,6 +77,7 @@ namespace
         void *kBulletTrace{}, *mClearNearby{}, *mHardBlocked{};
         // PlayerNetwork — бэктрек/экстраполяция
         void *kNet{}, *mTryGetPos{}, *mRenderTime{}, *mSnapAge{}, *mRemoteVel{};
+        // MovementConVars — живые физические константы для экстраполяции
         void *kConVars{}, *fConFriction{}, *fConStopSpeed{}, *fConGravity{};
     } A;
 
@@ -320,12 +323,10 @@ namespace
     {
         src = HeadSrc::None;
         auto head = [&]() -> bool {
-            // Настоящий метод игры — приоритетный источник, он должен отслеживать голову в любой позе.
             if (A.mGetHeadBone) {
                 void* t = il::Invoke(A.mGetHeadBone, (void*)c.skeleton, nullptr);
                 if (PosOfTransform(t, out)) { src = HeadSrc::Method; return true; }
             }
-            // Эвристика "самая высокая кость скелета" — только запасной вариант, нестабилен при приседе.
             if (il::ValidPtr(c.headBone) && PosOfTransform((void*)c.headBone, out)) { src = HeadSrc::Heuristic; return true; }
             uintptr_t rb = il::Read<uintptr_t>(c.skeleton + Cfg::Skel_HeadBone);
             if (il::ValidPtr(rb) && PosOfComponent((void*)rb, out)) { src = HeadSrc::RawField; return true; }
@@ -383,13 +384,9 @@ namespace
 
     enum class LOS { Clear, ThinWall, Blocked };
 
-    // Проверка для сайлента: HardBlocked (ScarletWork.Hit.BulletTrace) — единственный судья
-    // "стрелять вообще можно или нет" (непробиваемое — всегда LOS::Blocked, вне зависимости от
-    // тогглов). Когда не хард-блок, дополнительно смотрим PC_HiddenMask/HiddenByOcclusion у
-    // КОНКРЕТНОГО кандидата (candPc) — та же механика, что уже использует видимый аим под
-    // aim_through_walls, но здесь это не гейт поиска цели, а отдельное деление: бит снят → Clear
-    // (честно видно), бит установлен → ThinWall (не видно, но долетит — вуллбанг). ClearNearby
-    // по-прежнему только для диагностики, в решении не участвует.
+    // Решение для сайлента: HardBlocked — единственный судья "стрелять вообще можно или нет"
+    // (непробиваемое — всегда LOS::Blocked). Если не хард-блок — смотрим PC_HiddenMask/HiddenByOcclusion
+    // КОНКРЕТНОГО кандидата: бит снят → Clear, установлен → ThinWall (не видно, но долетит).
     LOS CheckWallbang(const V3& eye, const V3& target, uintptr_t candPc = 0,
                        bool* rawClear = nullptr, bool* rawHard = nullptr, bool* rawOcc = nullptr, int* maskOut = nullptr)
     {
@@ -424,10 +421,9 @@ namespace
         return occluded ? LOS::ThinWall : LOS::Clear;
     }
 
-    // Бэктрек/экстраполяция для уже выбранной цели сайлента. Сдвигаем не кость (историю скелета не
-    // храним), а дельту корневой позиции networkPosition — применяем её к точке хитбокса, так
-    // сохраняется поза. TryGetPosition/RenderTime/SnapshotAge/RemoteVelocity — реальные методы
-    // PlayerNetwork (dump.cs), MaxExtrapolationDuration (0.25с) — реальная константа игры, не наша.
+    // Бэктрек/экстраполяция для уже выбранной цели сайлента. Бэктрек — настоящий TryGetPosition
+    // PlayerNetwork (dump.cs). Экстраполяция — тик-симуляция через extrapolation::Extrapolator,
+    // физика — живые MovementConVars этого билда, не чужие числа.
     bool AdjustAimPoint(uintptr_t candPc, V3& point, char* diagOut, size_t diagCap)
     {
         if (!A.kNet || !A.mTryGetPos || !A.mRenderTime) return false;
@@ -469,7 +465,7 @@ namespace
             return true;
         }
 
-                if (A.mRemoteVel) {
+        if (A.mRemoteVel) {
             V3 vel = il::InvokeBoxed<V3>(A.mRemoteVel, (void*)net, nullptr);
             if (!Finite(vel)) return false;
 
@@ -493,7 +489,7 @@ namespace
             point.x += res.final_state.position.x - curNetPos.x;
             point.y += res.final_state.position.y - curNetPos.y;
             point.z += res.final_state.position.z - curNetPos.z;
-            if (diagOut) std::snprintf(diagOut, diagCap, "EXP t=%d fr=%.2f gr=%.0f", res.ticks_extrapolated, tuning.friction, tuning.gravity);
+            if (diagOut) std::snprintf(diagOut, diagCap, "EXP t=%d fr=%.2f", res.ticks_extrapolated, tuning.friction);
             return true;
         }
         return false;
@@ -502,11 +498,122 @@ namespace
     static float s_lastHeadY = 0.f;
     static bool  s_haveLastHeadY = false;
 
-    // Сайлент: пишем угол, стреляем прямым вызовом Shoot(), восстанавливаем — синхронно, без хуков.
-    // Yaw крутим только на bodyTr (камера в иерархии унаследует), pitch — только на camTr локально,
-    // чтобы не задваивать поворот. armsCam и TimeFired — чистая диагностика в статус-строке.
-    // Выбор цели + бэктрек/экстраполяция делаются снаружи, в AimbotFrame. candPc нужен для
-    // повторной проверки стены/видимости (HardBlocked + HiddenByOcclusion) прямо перед выстрелом.
+    // ---- Хук на Shoot() через Frida Gum (GumInterceptor): стреляешь сам реальным инпутом,
+    // сайлент только подменяет угол вокруг твоего нажатия, когда automatic_fire=false. Адрес —
+    // ModuleBase()+RVA (RVA из dump.cs), devkit линкуется статически в сам .dylib.
+    typedef void (*ShootFn)(void*);
+    static ShootFn g_origShoot = nullptr;
+    static bool    g_hooked = false;
+    static GumInterceptor* g_interceptor = nullptr;
+    static bool    g_gumReady = false;
+
+    static std::atomic<bool>      g_haveTarget{false};
+    static std::atomic<uintptr_t> g_targetPc{0};
+    static V3                     g_targetPos{};
+    static std::atomic<bool>      g_targetWB{false};
+
+    void HookedShoot(void* self)
+    {
+        uintptr_t localArms = il::ValidPtr(W.localPc) ? il::Read<uintptr_t>(W.localPc + Cfg::PC_ArmsController) : 0;
+        // Не ArmsController локального игрока — не наш выстрел (возможно, косметический вызов для
+        // чужого игрока), пропускаем без изменений.
+        if (!il::ValidPtr(localArms) || (void*)localArms != self || !g_origShoot) {
+            if (g_origShoot) g_origShoot(self);
+            return;
+        }
+
+        if (!g_haveTarget.load() || (g_targetWB.load() && !aim::aim_through_walls)) {
+            g_origShoot(self);
+            return;
+        }
+
+        void* camTr = il::Invoke(A.mGetTransform, (void*)W.camera, nullptr);
+        void* bodyTr = il::Invoke(A.mGoGetTransform, (void*)W.body, nullptr);
+        if (!il::ValidPtr((uintptr_t)camTr) || !il::ValidPtr((uintptr_t)bodyTr)) { g_origShoot(self); return; }
+
+        V3 eye = il::InvokeBoxed<V3>(A.mGetPos, camTr, nullptr);
+        V3 fwd = il::InvokeBoxed<V3>(A.mGetFwd, camTr, nullptr);
+        Ang cur{};
+        if (!Finite(eye) || !Finite(fwd) || !FromDir(fwd, cur)) { g_origShoot(self); return; }
+
+        V3 targetPos = g_targetPos;
+        LOS los = CheckWallbang(eye, targetPos, g_targetPc.load());
+        if (los == LOS::Blocked || (los == LOS::ThinWall && !aim::aim_through_walls)) {
+            g_origShoot(self);
+            return;
+        }
+
+        V3 dir{ targetPos.x - eye.x, targetPos.y - eye.y, targetPos.z - eye.z };
+        Ang des{};
+        if (!FromDir(dir, des)) { g_origShoot(self); return; }
+
+        float eY = Wrap(des.yaw - cur.yaw);
+        float eP = des.pitch - cur.pitch;
+        if (!std::isfinite(eY) || !std::isfinite(eP)) { g_origShoot(self); return; }
+
+        float origFp = il::Read<float>(W.lock + Cfg::PL_RotationX);
+        if (!std::isfinite(origFp)) { g_origShoot(self); return; }
+
+        float limit = Cfg::DefaultPitchLimit;
+        CallFloat(A.mLookXLimit, (void*)W.lock, limit);
+        float newFp = std::clamp(origFp - eP, -limit, limit);
+
+        auto rotateWorldY = [&](void* tr, float deg) {
+            float x = 0.f, y = deg, z = 0.f; int space = 0;
+            void* a[4] = { &x, &y, &z, &space };
+            il::Invoke(A.mRotate4, tr, a);
+        };
+        auto rotateLocalX = [&](void* tr, float deg) {
+            float x = deg, y = 0.f, z = 0.f; int space = 1;
+            void* a[4] = { &x, &y, &z, &space };
+            il::Invoke(A.mRotate4, tr, a);
+        };
+
+        rotateWorldY(bodyTr, eY);
+        rotateLocalX(camTr, -eP);
+        il::Write<float>(W.lock + Cfg::PL_RotationX, newFp);
+
+        g_origShoot(self); // настоящий выстрел твоим реальным нажатием, с подменённым углом
+
+        rotateWorldY(bodyTr, -eY);
+        rotateLocalX(camTr, eP);
+        il::Write<float>(W.lock + Cfg::PL_RotationX, origFp);
+    }
+
+    // automatic_fire=false → хук стоит (GumInterceptor), стреляешь сам; automatic_fire=true →
+    // хук снят, сайлент сам жмёт Shoot() каждый кадр (старое поведение). Вызывать каждый кадр
+    // безусловно — иначе выключение aimbot/silent не снимет хук вовремя.
+    void EnsureHookState()
+    {
+        if (!g_gumReady) {
+            gum_init_embedded();
+            g_interceptor = gum_interceptor_obtain();
+            g_gumReady = true;
+        }
+
+        bool wantHook = aim::silent && aim::aimbot && !aim::silent_additional::automatic_fire;
+
+        if (wantHook && !g_hooked) {
+            void* base = il::ModuleBase();
+            if (!il::ValidPtr((uintptr_t)base)) return;
+            void* addr = (void*)((uint8_t*)base + Cfg::Arms_Shoot_RVA);
+            void* orig = nullptr;
+            GumReplaceReturn rr = gum_interceptor_replace(g_interceptor, addr, (void*)HookedShoot, nullptr, &orig);
+            if (rr == GUM_REPLACE_OK && orig) {
+                g_origShoot = (ShootFn)orig;
+                g_hooked = true;
+            }
+        } else if (!wantHook && g_hooked) {
+            void* base = il::ModuleBase();
+            if (il::ValidPtr((uintptr_t)base))
+                gum_interceptor_revert(g_interceptor, (void*)((uint8_t*)base + Cfg::Arms_Shoot_RVA));
+            g_hooked = false;
+            g_origShoot = nullptr;
+        }
+    }
+
+    // Используется только при automatic_fire=true (хук снят) — прямой вызов Shoot() каждый кадр,
+    // ровно как раньше.
     bool SilentFire(void* camTr, void* bodyTr, const V3& eye, const Ang& cur,
                      uintptr_t candPc, const V3& targetPos, char* statusOut, size_t statusCap)
     {
@@ -523,8 +630,6 @@ namespace
             std::snprintf(statusOut, statusCap, "CanShoot=false"); return false;
         }
 
-        // Повторная защитная проверка стены/видимости прямо перед выстрелом (на уже сдвинутой
-        // бэктреком/экстраполяцией точке).
         LOS los = CheckWallbang(eye, targetPos, candPc);
         if (los == LOS::Blocked) {
             std::snprintf(statusOut, statusCap, "blocked (no LOS)"); return false;
@@ -555,13 +660,13 @@ namespace
 
         auto rotateWorldY = [&](void* tr, float deg) {
             if (!tr) return;
-            float x = 0.f, y = deg, z = 0.f; int space = 0; // Space.World
+            float x = 0.f, y = deg, z = 0.f; int space = 0;
             void* a[4] = { &x, &y, &z, &space };
             il::Invoke(A.mRotate4, tr, a);
         };
         auto rotateLocalX = [&](void* tr, float deg) {
             if (!tr) return;
-            float x = deg, y = 0.f, z = 0.f; int space = 1; // Space.Self
+            float x = deg, y = 0.f, z = 0.f; int space = 1;
             void* a[4] = { &x, &y, &z, &space };
             il::Invoke(A.mRotate4, tr, a);
         };
@@ -648,6 +753,7 @@ namespace
         D.lastY = cur.yaw; D.lastP = cur.pitch; D.have = true;
 
         bool silentActive = aim::silent && aim::aimbot;
+        EnsureHookState(); // безусловно, чтобы снятие хука отрабатывало даже при выключенном silentActive
 
         auto qualifies = [&](const Cand& c, ImVec2& s, float& d, V3& hitPos, HeadSrc& src) -> bool {
             if (W.haveLocal && !W.localTeam.empty() && c.team == W.localTeam) return false;
@@ -657,7 +763,6 @@ namespace
                 int m = il::Read<int>(c.pc + Cfg::PC_HiddenMask);
                 if (!aim::aim_through_walls && (m & Cfg::HiddenByOcclusion)) return false;
             }
-            // Для сайлента видимость/вуллбанг решает CheckWallbang (HardBlocked + occlusion) позже.
             if (!AimPoint(c, hitPos, src)) return false;
             if (!W2S(cam, hitPos, sx, sy, (float)sh, s)) return false;
             d = std::hypot(s.x - center.x, s.y - center.y);
@@ -672,9 +777,6 @@ namespace
         bool haveDiag = false; V3 diagPos{}; uintptr_t diagPc = 0;
 
         if (silentActive) {
-            // Сайлент: замок на цель отключён (он залипал на цели за стеной и глушил стрельбу по остальным).
-            // Собираем всех в FOV, сортируем по расстоянию до центра экрана (прицела) и берём ближайшую,
-            // прошедшую CheckWallbang (хард-блок — никогда; тонкая стена — только если aim_through_walls).
             W.lockedPc = 0;
             W.lostSince = -1.0;
 
@@ -704,12 +806,19 @@ namespace
                 diagPc  = best ? best->pc : list[0].c->pc;
             }
             if (!best) {
+                g_haveTarget.store(false);
                 if (list.empty()) std::snprintf(silentStatus, sizeof silentStatus, "no target");
                 else              std::snprintf(silentStatus, sizeof silentStatus, "all blocked (%d)", blockedCnt);
             } else {
                 AdjustAimPoint(best->pc, bestPos, btDiag, sizeof btDiag);
+                LOS finalLos = CheckWallbang(eye, bestPos, best->pc);
+                g_targetPc.store(best->pc);
+                g_targetPos = bestPos;
+                g_targetWB.store(finalLos == LOS::ThinWall);
+                g_haveTarget.store(finalLos != LOS::Blocked);
             }
         } else {
+            g_haveTarget.store(false);
             if (W.lockedPc) {
                 for (const Cand& c : W.cands) {
                     if (c.pc != W.lockedPc) continue;
@@ -756,7 +865,11 @@ namespace
         bool wrote = false;
 
         if (silentActive) {
-            if (best) wrote = SilentFire(camTr, bodyTr, eye, cur, best->pc, bestPos, silentStatus, sizeof silentStatus);
+            if (best && aim::silent_additional::automatic_fire) {
+                wrote = SilentFire(camTr, bodyTr, eye, cur, best->pc, bestPos, silentStatus, sizeof silentStatus);
+            } else if (best) {
+                std::snprintf(silentStatus, sizeof silentStatus, g_hooked ? "armed(hook)" : "armed(no hook!)");
+            }
         } else if (best && !overriding) {
             Ang des{};
             V3 dir{ bestPos.x - eye.x, bestPos.y - eye.y, bestPos.z - eye.z };
@@ -809,18 +922,16 @@ namespace
             default: break;
         }
 
-        // Живая диагностика HardBlocked/ClearNearby/HiddenByOcclusion/Mask по текущей (или ближайшей,
-        // если все заблокированы) цели.
         bool dCn = false, dHb = false, dOcc = false; int dMask = -1;
         if (haveDiag) CheckWallbang(eye, diagPos, diagPc, &dCn, &dHb, &dOcc, &dMask);
 
         int bestMask = best ? il::Read<int>(best->pc + Cfg::PC_HiddenMask) : -1;
         std::snprintf(st, sizeof st,
-            "AIM pc=%d cand=%d fov=%d tgt=%d lock=%d ovr=%d wt=%d trace=%d cn=%d hb=%d occ=%d msk=%d | eY=%.1f eP=%.1f %s | headSrc=%s mask=0x%X headY=%.2f dY=%+.2f | silent=%s | %s",
+            "AIM pc=%d cand=%d fov=%d tgt=%d lock=%d ovr=%d wt=%d hook=%d cn=%d hb=%d occ=%d msk=%d | eY=%.1f eP=%.1f %s | headSrc=%s mask=0x%X headY=%.2f dY=%+.2f | silent=%s | %s",
             W.nPc, (int)W.cands.size(), inFov, best ? 1 : 0, (int)(W.lockedPc != 0),
             overriding ? 1 : 0,
             aim::aim_through_walls ? 1 : 0,
-            A.mClearNearby != nullptr && A.mHardBlocked != nullptr,
+            g_hooked ? 1 : 0,
             dCn, dHb, dOcc, dMask,
             eY, eP,
             overriding ? "OVERRIDE" : (wrote ? "writing" : "idle"),
